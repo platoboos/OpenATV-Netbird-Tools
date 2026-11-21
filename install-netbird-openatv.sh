@@ -22,6 +22,7 @@ HAD_INIT=0
 STANDALONE=0
 OPKG_UPDATED=0
 DISABLE_IPV6=0
+DISABLE_FIREWALL=0
 
 fail() {
     echo "INSTALL_ERROR: $*" >&2
@@ -72,6 +73,36 @@ ensure_kernel_module() {
     modprobe "$MODULE_NAME" 2>/dev/null || fail "Kernelmodul $MODULE_NAME konnte nicht geladen werden"
     touch /etc/modules
     grep -qx "$MODULE_NAME" /etc/modules 2>/dev/null || echo "$MODULE_NAME" >> /etc/modules
+}
+
+try_kernel_module() {
+    MODULE_NAME="$1"
+    PACKAGE_NAME="$2"
+
+    if modprobe "$MODULE_NAME" 2>/dev/null; then
+        touch /etc/modules
+        grep -qx "$MODULE_NAME" /etc/modules 2>/dev/null || echo "$MODULE_NAME" >> /etc/modules
+        return 0
+    fi
+
+    echo "Optionales Kernelmodul $MODULE_NAME installieren..."
+    if [ "$OPKG_UPDATED" -eq 0 ]; then
+        if ! opkg update; then
+            echo 'Warnung: Mindestens ein opkg-Feed konnte nicht aktualisiert werden; Paketinstallation wird trotzdem versucht.' >&2
+        fi
+        OPKG_UPDATED=1
+    fi
+
+    if ! opkg install "$PACKAGE_NAME"; then
+        return 1
+    fi
+    if ! modprobe "$MODULE_NAME" 2>/dev/null; then
+        return 1
+    fi
+
+    touch /etc/modules
+    grep -qx "$MODULE_NAME" /etc/modules 2>/dev/null || echo "$MODULE_NAME" >> /etc/modules
+    return 0
 }
 
 if [ -z "$VERSION" ] && [ -z "$HOSTNAME_VALUE" ] && [ -z "$MANAGEMENT_URL" ]; then
@@ -181,12 +212,37 @@ SETUP_KEY_INPUT=''
 
 ensure_kernel_module tun kernel-module-tun
 
-# NetBird ab 0.81 benoetigt auf einigen alten OpenATV-Kerneln diese
-# Netfilter-Module. Neuere Images haben sie bereits fest im Kernel oder laden
-# sie mit modprobe; nur fehlende Module werden ueber opkg nachinstalliert.
-ensure_kernel_module iptable_mangle "kernel-module-iptable-mangle-$(uname -r)"
-ensure_kernel_module xt_conntrack "kernel-module-xt-conntrack-$(uname -r)"
-ensure_kernel_module xt_mark "kernel-module-xt-mark-$(uname -r)"
+# NetBird ab 0.81 verwendet fuer die lokale Peer-Firewall normalerweise diese
+# Netfilter-Module. Manche Receiver-Images liefern jedoch einen Kernel ganz
+# ohne ip_tables-Unterbau und bieten dafuer auch keine passenden Pakete an.
+# TUN bleibt zwingend; in diesem klar erkennbaren Sonderfall wird nur die
+# lokale NetBird-Firewall deaktiviert, statt die gesamte Installation
+# abzubrechen.
+if ! try_kernel_module iptable_mangle "kernel-module-iptable-mangle-$(uname -r)"; then
+    DISABLE_FIREWALL=1
+elif ! try_kernel_module xt_conntrack "kernel-module-xt-conntrack-$(uname -r)"; then
+    DISABLE_FIREWALL=1
+elif ! try_kernel_module xt_mark "kernel-module-xt-mark-$(uname -r)"; then
+    DISABLE_FIREWALL=1
+fi
+
+if [ "$DISABLE_FIREWALL" -eq 0 ]; then
+    if ! command -v iptables >/dev/null 2>&1; then
+        echo 'iptables-Werkzeug installieren...'
+        if [ "$OPKG_UPDATED" -eq 0 ]; then
+            opkg update || true
+            OPKG_UPDATED=1
+        fi
+        opkg install iptables || DISABLE_FIREWALL=1
+    fi
+    if [ "$DISABLE_FIREWALL" -eq 0 ] && ! iptables -t mangle -L >/dev/null 2>&1; then
+        DISABLE_FIREWALL=1
+    fi
+fi
+
+if [ "$DISABLE_FIREWALL" -eq 1 ]; then
+    echo 'Warnung: Kernel-Netfilter fehlt; die lokale NetBird-Firewall wird deaktiviert.' >&2
+fi
 
 mkdir -p /dev/net /var/run /var/log/netbird /var/lib/netbird || fail 'Verzeichnisse konnten nicht angelegt werden'
 [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200 || fail '/dev/net/tun konnte nicht angelegt werden'
@@ -428,11 +484,10 @@ if [ "$DISABLE_IPV6" -eq 1 ]; then
 fi
 
 echo 'Box am NetBird-Management anmelden...'
-if [ "$DISABLE_IPV6" -eq 1 ]; then
-    UP_OUTPUT="$($DAEMON up --management-url "$MANAGEMENT_URL" --setup-key "$SETUP_KEY" --hostname "$HOSTNAME_VALUE" --disable-ipv6 2>&1)"
-else
-    UP_OUTPUT="$($DAEMON up --management-url "$MANAGEMENT_URL" --setup-key "$SETUP_KEY" --hostname "$HOSTNAME_VALUE" 2>&1)"
-fi
+UP_EXTRA_ARGS=''
+[ "$DISABLE_IPV6" -eq 1 ] && UP_EXTRA_ARGS="$UP_EXTRA_ARGS --disable-ipv6"
+[ "$DISABLE_FIREWALL" -eq 1 ] && UP_EXTRA_ARGS="$UP_EXTRA_ARGS --disable-firewall"
+UP_OUTPUT="$($DAEMON up --management-url "$MANAGEMENT_URL" --setup-key "$SETUP_KEY" --hostname "$HOSTNAME_VALUE" $UP_EXTRA_ARGS 2>&1)"
 UP_EXIT=$?
 SETUP_KEY=''
 printf '%s\n' "$UP_OUTPUT"

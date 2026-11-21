@@ -118,6 +118,9 @@ uebersprungen. Mit `-Force` kann eine Version erneut installiert werden.
 - Das Skript wartet nach jedem Neustart auf `Management: Connected`.
 - Ergebnisse werden als CSV im Unterordner `logs` gespeichert.
 - Alte Images ohne `start-stop-daemon` werden ebenfalls unterstützt.
+- Receiver-Kernel ohne Netfilter-Unterbau werden erkannt. TUN bleibt zwingend;
+  nur die auf diesem Kernel technisch nicht moegliche lokale NetBird-Firewall
+  wird mit einer deutlichen Warnung deaktiviert.
 - Im Low-Flash-Modus bleibt nur das komprimierte Archiv dauerhaft im Flash;
   die große Binärdatei wird beim Start nach `/tmp` entpackt.
 - Sehr kleine Receiver werden automatisch am vorhandenen `netbird.xz` erkannt.
