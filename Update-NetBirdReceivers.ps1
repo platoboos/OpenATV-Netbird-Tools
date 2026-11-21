@@ -18,6 +18,7 @@ if ([string]::IsNullOrWhiteSpace($CompatibilityKeyPath)) { $CompatibilityKeyPath
 $helperScript = Join-Path $scriptDirectory 'receiver-netbird-update.sh'
 $initScript = Join-Path $scriptDirectory 'netbird-init-openatv.sh'
 $xzWrapperScript = Join-Path $scriptDirectory 'netbird-lowflash-xz-wrapper.sh'
+$tarWrapperScript = Join-Path $scriptDirectory 'netbird-lowflash-wrapper.sh'
 $logDirectory = Join-Path $scriptDirectory 'logs'
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -47,7 +48,7 @@ foreach ($command in @('ssh.exe', 'scp.exe')) {
     }
 }
 
-foreach ($path in @($Inventory, $KeyPath, $helperScript, $initScript, $xzWrapperScript)) {
+foreach ($path in @($Inventory, $KeyPath, $helperScript, $initScript, $xzWrapperScript, $tarWrapperScript)) {
     if (-not (Test-Path -LiteralPath $path)) {
         throw "Erforderliche Datei fehlt: $path"
     }
@@ -300,6 +301,14 @@ foreach ($box in $boxes) {
             $binaryHash = $xzPackage.BinaryHash
             $remoteArchivePath = '/tmp/netbird-update.xz'
         }
+        elseif ($installMode -eq 'lowflash-tar') {
+            $archive = Get-NetBirdPackage -Package $architecture
+            $remoteArchivePath = '/tmp/netbird-update.tar.gz'
+            & scp.exe -O @sshOptions $tarWrapperScript "root@$($box.IP):/tmp/netbird-lowflash-tar-wrapper.sh"
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Upload des Low-Flash-TAR-Starters fehlgeschlagen.'
+            }
+        }
         else {
             $archive = Get-NetBirdPackage -Package $architecture
             $remoteArchivePath = '/tmp/netbird-update.tar.gz'
@@ -365,14 +374,31 @@ foreach ($box in $boxes) {
             Start-Sleep -Seconds 10
             $check = Invoke-ReceiverSsh -IP $box.IP -Command "/usr/bin/netbird version 2>/dev/null; netbird status 2>/dev/null; cat /tmp/netbird-update-result.log 2>/dev/null || true"
             $lastOutput = $check.Output
+            $expectedResult = if ($installMode -like 'lowflash-*') { 'UPDATE_READY' } else { 'UPDATE_OK' }
             if (
                 $check.ExitCode -eq 0 -and
                 $check.Output -match "(?m)^Daemon version:\s+$([regex]::Escape($Version))\s*$" -and
                 $check.Output -match 'Management:\s+Connected' -and
-                $check.Output -match "(?m)^UPDATE_OK:\s+$([regex]::Escape($Version))\s*$"
+                $check.Output -match "(?m)^$expectedResult\s*:\s+$([regex]::Escape($Version))\s*$"
             ) {
-                $verified = $true
-                break
+                if ($installMode -like 'lowflash-*') {
+                    $confirm = Invoke-ReceiverSsh -IP $box.IP -Command 'touch /tmp/netbird-update-confirmed'
+                    if ($confirm.ExitCode -eq 0) {
+                        $finishDeadline = (Get-Date).AddSeconds(35)
+                        do {
+                            Start-Sleep -Seconds 5
+                            $finishCheck = Invoke-ReceiverSsh -IP $box.IP -Command 'cat /tmp/netbird-update-result.log 2>/dev/null || true'
+                            if ($finishCheck.Output -match "(?m)^UPDATE_OK:\s+$([regex]::Escape($Version))\s*$") {
+                                $verified = $true
+                                break
+                            }
+                        } while ((Get-Date) -lt $finishDeadline)
+                    }
+                }
+                else {
+                    $verified = $true
+                }
+                if ($verified) { break }
             }
         } while ((Get-Date) -lt $deadline)
 

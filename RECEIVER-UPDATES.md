@@ -115,12 +115,21 @@ uebersprungen. Mit `-Force` kann eine Version erneut installiert werden.
 - Die Boxen werden nacheinander aktualisiert.
 - Wenn nach dem Neustart kein NetBird-Socket erscheint, erfolgt auf der Box ein
   automatischer Rollback auf die vorherige Binaerdatei.
+- Im TAR-Low-Flash-Modus bleibt das Rückfallarchiv während des Neustarts im
+  Flash. Dadurch wird auf alten MIPS-Boxen keine zusätzliche große RAM-Kopie
+  benötigt.
+- Bei Low-Flash-Receivern werden vor der Versionsprüfung zuerst die großen
+  Upload-Dateien aus dem RAM entfernt. Das Rollback wird erst gelöscht, wenn
+  der Windows-Updater Version und Management-Verbindung bestätigt hat.
+- Der TAR-Starter verwendet eine eigene Fertig-Markierung. Dadurch wird das
+  Laufzeitarchiv nicht bei jedem CLI-Aufruf erneut entpackt, auch wenn das TAR
+  ältere Dateizeitstempel enthält.
 - Das Skript wartet nach jedem Neustart auf `Management: Connected`.
 - Ergebnisse werden als CSV im Unterordner `logs` gespeichert.
 - Alte Images ohne `start-stop-daemon` werden ebenfalls unterstützt.
-- Receiver-Kernel ohne Netfilter-Unterbau werden erkannt. TUN bleibt zwingend;
-  nur die auf diesem Kernel technisch nicht moegliche lokale NetBird-Firewall
-  wird mit einer deutlichen Warnung deaktiviert.
+- TUN ist das einzige zwingende Kernelmodul. Fehlen nftables und iptables,
+  verwendet NetBird automatisch seinen eigenen Userspace-Filter; die zentrale
+  Policy und das IPv6-Overlay bleiben aktiviert.
 - Im Low-Flash-Modus bleibt nur das komprimierte Archiv dauerhaft im Flash;
   die große Binärdatei wird beim Start nach `/tmp` entpackt.
 - Sehr kleine Receiver werden automatisch am vorhandenen `netbird.xz` erkannt.

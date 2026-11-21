@@ -7,8 +7,10 @@ BINARY_SHA256="${2:-}"
 ARCHIVE='/tmp/netbird-update.tar.gz'
 XZ_UPDATE='/tmp/netbird-update.xz'
 XZ_WRAPPER='/tmp/netbird-lowflash-xz-wrapper.sh'
+TAR_WRAPPER='/tmp/netbird-lowflash-tar-wrapper.sh'
 WORKDIR="/tmp/netbird-update.$$"
 RESULT='/tmp/netbird-update-result.log'
+CONFIRM='/tmp/netbird-update-confirmed'
 LOCKDIR='/tmp/netbird-update.lock'
 LOWFLASH_ARCHIVE='/usr/lib/netbird-runtime/netbird.tar.gz'
 LOWFLASH_XZ_ARCHIVE='/usr/lib/netbird-runtime/netbird.xz'
@@ -31,6 +33,7 @@ if [ -f "$LOWFLASH_XZ_ARCHIVE" ]; then
 elif [ -f "$LOWFLASH_ARCHIVE" ]; then
     INSTALL_MODE='lowflash-tar'
     [ -f "$ARCHIVE" ] || fail "$ARCHIVE fehlt"
+    [ -f "$TAR_WRAPPER" ] || fail "$TAR_WRAPPER fehlt"
 else
     INSTALL_MODE='standard'
     [ -f "$ARCHIVE" ] || fail "$ARCHIVE fehlt"
@@ -38,6 +41,7 @@ fi
 
 mkdir "$LOCKDIR" 2>/dev/null || fail 'Auf dieser Box laeuft bereits ein NetBird-Update'
 trap 'rm -rf "$WORKDIR" "$LOCKDIR"' EXIT INT TERM
+rm -f "$CONFIRM"
 
 # Ueberreste abgebrochener alter Update-Laeufe entfernen. Diese liegen nur
 # unter /tmp und enthalten keine NetBird-Konfiguration.
@@ -103,11 +107,34 @@ elif [ "$INSTALL_MODE" = 'lowflash-tar' ]; then
     # den knappen RAM unnoetig belasten wuerden.
     tar -tzf "$ARCHIVE" 2>/dev/null | grep -qx 'netbird' || fail 'NetBird-Archiv ist ungueltig'
     OLD_VERSION='lowflash'
-    BACKUP="/tmp/netbird-archive-backup-${OLD_VERSION}.$$.tar.gz"
-    cp "$LOWFLASH_ARCHIVE" "$BACKUP" || fail 'Backup des bisherigen Laufzeitarchivs fehlgeschlagen'
+    # Das alte Archiv bleibt als Flash-internes Rollback erhalten. Eine zweite
+    # Kopie im kleinen /tmp-RAM kann auf alten MIPS-Boxen den OOM-Killer
+    # ausloesen, sobald gleichzeitig das neue Archiv und die entpackte
+    # Laufzeitbinaerdatei vorhanden sind.
+    BACKUP="${LOWFLASH_ARCHIVE}.backup"
+    WRAPPER_BACKUP="/tmp/netbird-wrapper-backup-${OLD_VERSION}.$$"
+    cp /usr/bin/netbird "$WRAPPER_BACKUP" || fail 'Backup des bisherigen TAR-Starters fehlgeschlagen'
     mkdir -p "$(dirname "$LOWFLASH_ARCHIVE")"
-    cp "$ARCHIVE" "${LOWFLASH_ARCHIVE}.new" || fail 'Neues Laufzeitarchiv konnte nicht kopiert werden'
-    mv -f "${LOWFLASH_ARCHIVE}.new" "$LOWFLASH_ARCHIVE" || fail 'Laufzeitarchiv konnte nicht ausgetauscht werden'
+    rm -f "$BACKUP" "${LOWFLASH_ARCHIVE}.new"
+    mv "$LOWFLASH_ARCHIVE" "$BACKUP" || fail 'Bisheriges Laufzeitarchiv konnte nicht als Rollback gesichert werden'
+    restore_tar_before_restart() {
+        rm -f "$LOWFLASH_ARCHIVE" "${LOWFLASH_ARCHIVE}.new"
+        mv "$BACKUP" "$LOWFLASH_ARCHIVE" 2>/dev/null || true
+        cp "$WRAPPER_BACKUP" /usr/bin/netbird 2>/dev/null || true
+        chmod 755 /usr/bin/netbird 2>/dev/null || true
+    }
+    if ! cp "$ARCHIVE" "${LOWFLASH_ARCHIVE}.new"; then
+        restore_tar_before_restart
+        fail 'Neues Laufzeitarchiv konnte nicht kopiert werden; altes Archiv wurde wiederhergestellt'
+    fi
+    if ! mv -f "${LOWFLASH_ARCHIVE}.new" "$LOWFLASH_ARCHIVE"; then
+        restore_tar_before_restart
+        fail 'Laufzeitarchiv konnte nicht aktiviert werden; altes Archiv wurde wiederhergestellt'
+    fi
+    if ! cp "$TAR_WRAPPER" /usr/bin/netbird || ! chmod 755 /usr/bin/netbird; then
+        restore_tar_before_restart
+        fail 'Low-Flash-TAR-Starter konnte nicht installiert werden; alte Version wurde wiederhergestellt'
+    fi
     rm -rf /tmp/netbird-runtime
 else
     rm -rf "$WORKDIR"
@@ -173,15 +200,38 @@ i=0
 while [ \$i -lt 48 ]; do
     sleep 5
     if [ -S /var/run/netbird.sock ]; then
-        CURRENT_VERSION="\$(/usr/bin/netbird version 2>/dev/null | tail -n 1 || true)"
-        CURRENT_STATUS="\$(/usr/bin/netbird status 2>/dev/null || true)"
-        case "\$CURRENT_VERSION" in
-            *"$VERSION"*)
-                if printf '%s\n' "\$CURRENT_STATUS" | grep -q 'Management:[[:space:]]*Connected'; then
-                    echo "UPDATE_OK: $VERSION" > "$RESULT"
-                    rm -f "$BACKUP" "$ARCHIVE" "$XZ_UPDATE" "$XZ_WRAPPER" ${WRAPPER_BACKUP:-}
-                    exit 0
-                fi
+        case "$INSTALL_MODE" in
+            lowflash-*)
+                # Zuerst die grossen Upload-Dateien aus dem RAM entfernen.
+                # Die PC-Seite prueft danach genau einmal Version und
+                # Management-Verbindung und bestaetigt den neuen Dienst.
+                rm -f "$ARCHIVE" "$XZ_UPDATE" "$XZ_WRAPPER" "$TAR_WRAPPER"
+                echo "UPDATE_READY: $VERSION" > "$RESULT"
+                j=0
+                while [ \$j -lt 96 ]; do
+                    if [ -f "$CONFIRM" ]; then
+                        echo "UPDATE_OK: $VERSION" > "$RESULT"
+                        rm -f "$BACKUP" ${WRAPPER_BACKUP:-} "$CONFIRM"
+                        exit 0
+                    fi
+                    sleep 5
+                    j=\$((j + 1))
+                done
+                i=48
+                break
+                ;;
+            *)
+                CURRENT_VERSION="\$(/usr/bin/netbird version 2>/dev/null | tail -n 1 || true)"
+                CURRENT_STATUS="\$(/usr/bin/netbird status 2>/dev/null || true)"
+                case "\$CURRENT_VERSION" in
+                    *"$VERSION"*)
+                        if printf '%s\n' "\$CURRENT_STATUS" | grep -q 'Management:[[:space:]]*Connected'; then
+                            echo "UPDATE_OK: $VERSION" > "$RESULT"
+                            rm -f "$BACKUP" "$ARCHIVE" "$XZ_UPDATE" "$XZ_WRAPPER" ${WRAPPER_BACKUP:-}
+                            exit 0
+                        fi
+                        ;;
+                esac
                 ;;
         esac
     fi
@@ -201,7 +251,11 @@ case "$INSTALL_MODE" in
         ;;
     lowflash-tar)
         rm -f "$LOWFLASH_ARCHIVE" "${LOWFLASH_ARCHIVE}.new"
-        cp "$BACKUP" "$LOWFLASH_ARCHIVE"
+        mv "$BACKUP" "$LOWFLASH_ARCHIVE"
+        if [ -n "${WRAPPER_BACKUP:-}" ] && [ -f "$WRAPPER_BACKUP" ]; then
+            cp "$WRAPPER_BACKUP" /usr/bin/netbird
+            chmod 755 /usr/bin/netbird
+        fi
         rm -rf /tmp/netbird-runtime
         ;;
     *)
@@ -218,7 +272,7 @@ if [ -S /var/run/netbird.sock ]; then
 else
     echo 'ROLLBACK_FAILED' >> "$RESULT"
 fi
-rm -f "$BACKUP" "$ARCHIVE" "$XZ_UPDATE" "$XZ_WRAPPER" ${WRAPPER_BACKUP:-}
+rm -f "$BACKUP" "$ARCHIVE" "$XZ_UPDATE" "$XZ_WRAPPER" "$TAR_WRAPPER" ${WRAPPER_BACKUP:-} "$CONFIRM"
 EOF
 
 [ -s /tmp/netbird-finish-update.sh ] || fail 'Neustart-Helfer konnte nicht erzeugt werden'
