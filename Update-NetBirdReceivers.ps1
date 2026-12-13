@@ -143,7 +143,8 @@ function Get-NetBirdXzPackage {
     param([Parameter(Mandatory)] [string]$Package)
 
     $officialArchive = Get-NetBirdPackage -Package $Package
-    $xzDirectory = Join-Path $cacheDirectory "lowflash-$Package"
+    # Keep the decoder memory footprint small on receivers running Enigma2 and NetBird.
+    $xzDirectory = Join-Path $cacheDirectory "lowflash-2m-$Package"
     $xzPath = Join-Path $xzDirectory "netbird_${Version}_linux_${Package}.xz"
     $binaryHashPath = "$xzPath.sha256"
 
@@ -194,7 +195,7 @@ function Get-NetBirdXzPackage {
         $binaryHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $binaryPath).Hash.ToLowerInvariant()
 
         if (Test-Path -LiteralPath $xzPath) { Remove-Item -LiteralPath $xzPath -Force }
-        & $sevenZip a -txz -mx=9 $xzPath $binaryPath | Out-Null
+        & $sevenZip a -txz -mx=9 -md=2m $xzPath $binaryPath | Out-Null
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $xzPath)) {
             throw '7-Zip konnte das Low-Flash-XZ-Paket nicht erzeugen.'
         }
@@ -240,7 +241,7 @@ foreach ($box in $boxes) {
     Write-Host "[$($box.Name)] $($box.IP)" -ForegroundColor Cyan
 
     if ([string]$box.Connected -eq 'False') {
-        Write-Warning 'Box ist offline; Update wird bis zum naechsten Lauf zurueckgestellt.'
+        Write-Warning 'NetBird meldet den Peer als offline; Update wird bis zum naechsten Lauf zurueckgestellt.'
         Add-Result -Box $box -Architecture 'unbekannt' -OldVersion ([string]$box.Version) -Status 'DEFERRED_OFFLINE' -Details 'NetBird meldet den Peer als offline'
         continue
     }

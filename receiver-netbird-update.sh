@@ -67,7 +67,10 @@ touch /var/log/netbird/netbird.log /var/log/netbird/netbird.err 2>/dev/null || t
 
 if [ "$INSTALL_MODE" = 'lowflash-xz' ]; then
     command -v unxz >/dev/null 2>&1 || fail 'unxz fehlt fuer den Low-Flash-XZ-Modus'
-    ACTUAL_BINARY_SHA256="$(unxz -c "$XZ_UPDATE" 2>/dev/null | sha256sum | awk '{print $1}')"
+    mkdir -p "$WORKDIR" || fail 'Arbeitsverzeichnis fehlt'
+    XZ_OK="$WORKDIR/xz-ok"
+    ACTUAL_BINARY_SHA256="$( (unxz -c "$XZ_UPDATE" && touch "$XZ_OK") | sha256sum | awk '{print $1}')"
+    [ -f "$XZ_OK" ] || fail 'XZ-Archiv konnte nicht vollstaendig entpackt werden'
     [ "$ACTUAL_BINARY_SHA256" = "$BINARY_SHA256" ] || fail 'Pruefsumme der entpackten XZ-Binaerdatei stimmt nicht'
 
     OLD_VERSION="$(/usr/bin/netbird version 2>/dev/null | tail -n 1 | tr -cd '0-9A-Za-z._-')"
